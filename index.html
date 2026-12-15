@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EstateLedger — Property Listings, Inquiries & Site Visits</title>
+<meta name="description" content="EstateLedger demo: browse property listings, send inquiries and book site visits. Static preview of the PHP + MySQL real-estate app; data is saved in your browser only.">
+<meta property="og:title" content="EstateLedger — Property Listings">
+<meta property="og:description" content="Browse houses, plots, apartments and commercial property. Send inquiries and book site visits.">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;600&family=Source+Serif+4:wght@700&display=swap">
+<link rel="stylesheet" href="assets/css/style.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebSite","name":"EstateLedger","description":"Property listings with inquiries and site visits"}
+</script>
+</head>
+<body>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="index.html">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 11h3v9h5v-6h4v6h5v-9h3z"/></svg>
+      EstateLedger
+    </a>
+    <button class="nav-toggle" aria-expanded="false" aria-controls="mainnav">Menu</button>
+    <nav class="main-nav" id="mainnav" aria-label="Main">
+      <a href="index.html" aria-current="page">Home</a>
+      <a href="#listings">Listings</a>
+      <a href="#inquiry">Inquiry</a>
+      <a href="#visit">Visit</a>
+      <a href="#dashboard">Dashboard</a>
+      <a href="login.php">Login</a>
+      <a href="register.php">Register</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="wrap">
+      <h1>Find the right property, then see it in person</h1>
+      <p>Browse verified houses, plots, apartments and commercial spaces. Send an inquiry or book a site visit in under a minute.</p>
+      <p><a class="btn btn-secondary" href="#listings">Browse listings</a></p>
+      <form class="search-bar" id="searchForm" aria-label="Search listings">
+        <div class="field">
+          <label for="s-city">City</label>
+          <select id="s-city"><option value="">All cities</option><option>Lahore</option><option>Karachi</option><option>Islamabad</option><option>Multan</option></select>
+        </div>
+        <div class="field">
+          <label for="s-type">Type</label>
+          <select id="s-type"><option value="">Any type</option><option>house</option><option>plot</option><option>apartment</option><option>commercial</option></select>
+        </div>
+        <div class="field">
+          <label for="s-purpose">Purpose</label>
+          <select id="s-purpose"><option value="">Any</option><option>sale</option><option>rent</option></select>
+        </div>
+        <div class="field">
+          <label for="s-max">Max price (PKR)</label>
+          <input type="number" id="s-max" min="0" placeholder="e.g. 25000000">
+        </div>
+        <button class="btn" type="submit">Search</button>
+      </form>
+    </div>
+  </section>
+
+  <section id="listings" class="wrap" style="padding-block: var(--sp-7);">
+    <div class="page-head">
+      <div><h2>Featured listings</h2><p id="resultCount"></p></div>
+      <span class="badge">Static demo — data saved in this browser only</span>
+    </div>
+    <div class="grid" id="listingGrid"></div>
+    <p class="empty" id="emptyState" hidden>No listings match your filters. Try clearing the price or city filter.</p>
+  </section>
+
+  <section id="inquiry" class="wrap" style="padding-block: var(--sp-5);">
+    <h2>Send an inquiry</h2>
+    <form class="card validate" style="padding: var(--sp-5); max-width: 34rem;" id="inquiryForm">
+      <div class="field"><label for="i-prop">Property</label>
+        <select id="i-prop" required></select><p class="error-msg">Choose a property.</p></div>
+      <div class="field"><label for="i-name">Your name</label>
+        <input id="i-name" required><p class="error-msg">Please enter your name.</p></div>
+      <div class="field"><label for="i-contact">Phone or email</label>
+        <input id="i-contact" required><p class="error-msg">Please add a way to reach you.</p></div>
+      <div class="field"><label for="i-msg">Message</label>
+        <textarea id="i-msg" required></textarea><p class="error-msg">Please write a short message.</p></div>
+      <button class="btn" type="submit">Send inquiry</button>
+      <p class="hint meta" id="inqOk" role="status"></p>
+    </form>
+  </section>
+
+  <section id="visit" class="wrap" style="padding-block: var(--sp-5);">
+    <h2>Request a site visit</h2>
+    <form class="card validate" style="padding: var(--sp-5); max-width: 34rem;" id="visitForm">
+      <div class="field"><label for="v-prop">Property</label>
+        <select id="v-prop" required></select><p class="error-msg">Choose a property.</p></div>
+      <div class="field"><label for="v-date">Preferred date</label>
+        <input type="date" id="v-date" required><p class="error-msg">Pick a date.</p></div>
+      <div class="field"><label for="v-time">Preferred time</label>
+        <input type="time" id="v-time" required><p class="error-msg">Pick a time.</p></div>
+      <button class="btn" type="submit">Request visit</button>
+      <p class="hint meta" id="visOk" role="status"></p>
+    </form>
+  </section>
+
+  <section id="dashboard" class="wrap" style="padding-block: var(--sp-5);">
+    <h2>Demo dashboard (buyer view)</h2>
+    <div class="stats" id="stats"></div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>EstateLedger — static preview. The full PHP 8 + MySQL app (agents, owners, buyers, photo uploads, reports) runs locally; see README.md.</p>
+    <p><a href="properties.php">Open the PHP app</a></p>
+  </div>
+</footer>
+
+<script src="assets/js/app.js"></script>
+<script>
+(function () {
+  "use strict";
+  var KEY = "estateledger-demo";
+  var seed = [
+    { id: 1, title: "5 Marla house, DHA Phase 6", type: "house", purpose: "sale", city: "Lahore", price: 24500000, size: 5, beds: 4, baths: 5, status: "available" },
+    { id: 2, title: "3-bed apartment, Clifton Block 5", type: "apartment", purpose: "rent", city: "Karachi", price: 85000, size: 1400, beds: 3, baths: 2, status: "available" },
+    { id: 3, title: "10 Marla plot, F-11/3", type: "plot", purpose: "sale", city: "Islamabad", price: 32000000, size: 10, beds: 0, baths: 0, status: "available" },
+    { id: 4, title: "Shop on main boulevard", type: "commercial", purpose: "rent", city: "Multan", price: 120000, size: 900, beds: 0, baths: 1, status: "available" },
+    { id: 5, title: "1-kanal renovated home", type: "house", purpose: "sale", city: "Lahore", price: 58000000, size: 20, beds: 6, baths: 7, status: "available" }
+  ];
+  var store = null;
+  try { store = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { store = null; }
+  if (!store) { store = { listings: seed, inquiries: [], visits: [] }; }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) {} }
+  function money(n) { return "PKR " + n.toLocaleString("en-PK"); }
+  function fillSelect(sel, list) {
+    sel.innerHTML = "";
+    list.forEach(function (p) {
+      var o = document.createElement("option");
+      o.value = p.id; o.textContent = p.title;
+      sel.appendChild(o);
+    });
+  }
+  function render() {
+    var city = document.getElementById("s-city").value;
+    var type = document.getElementById("s-type").value;
+    var purpose = document.getElementById("s-purpose").value;
+    var max = parseFloat(document.getElementById("s-max").value);
+    var rows = store.listings.filter(function (p) {
+      return (!city || p.city === city) && (!type || p.type === type) &&
+             (!purpose || p.purpose === purpose) && (isNaN(max) || p.price <= max);
+    });
+    var grid = document.getElementById("listingGrid");
+    grid.innerHTML = "";
+    rows.forEach(function (p) {
+      var card = document.createElement("article");
+      card.className = "card";
+      var body = document.createElement("div");
+      body.className = "card-body";
+      var h3 = document.createElement("h3"); h3.className = "card-title"; h3.textContent = p.title;
+      var pr = document.createElement("p"); pr.className = "price";
+      pr.textContent = money(p.price) + (p.purpose === "rent" ? " / month" : "");
+      var me = document.createElement("p"); me.className = "meta";
+      me.textContent = p.type + · " · " + p.city + " · " + p.size + (p.type === "plot" ? " marla" : " sq ft") + (p.beds ? " · " + p.beds + " bed" : "");
+      var b = document.createElement("span"); b.className = "badge badge-" + p.status; b.textContent = p.status;
+      body.appendChild(h3); body.appendChild(pr); body.appendChild(me); body.appendChild(b);
+      card.appendChild(body);
+      grid.appendChild(card);
+    });
+    document.getElementById("emptyState").hidden = rows.length > 0;
+    document.getElementById("resultCount").textContent = rows.length + " result" + (rows.length === 1 ? "" : "s");
+    fillSelect(document.getElementById("i-prop"), store.listings);
+    fillSelect(document.getElementById("v-prop"), store.listings);
+    var stats = [
+      ["Listings", store.listings.length],
+      ["Inquiries sent", store.inquiries.length],
+      ["Visits requested", store.visits.length]
+    ];
+    var s = document.getElementById("stats");
+    s.innerHTML = "";
+    stats.forEach(function (pair) {
+      var d = document.createElement("div"); d.className = "stat";
+      var n = document.createElement("div"); n.className = "num"; n.textContent = pair[1];
+      var l = document.createElement("div"); l.className = "label"; l.textContent = pair[0];
+      d.appendChild(n); d.appendChild(l); s.appendChild(d);
+    });
+    save();
+  }
+  document.getElementById("searchForm").addEventListener("submit", function (e) {
+    e.preventDefault(); render();
+    document.getElementById("listings").scrollIntoView({ behavior: "smooth" });
+  });
+  document.getElementById("inquiryForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    store.inquiries.push({
+      property: document.getElementById("i-prop").value,
+      name: document.getElementById("i-name").value,
+      contact: document.getElementById("i-contact").value,
+      message: document.getElementById("i-msg").value,
+      status: "new"
+    });
+    document.getElementById("inqOk").textContent = "Inquiry sent (saved in this browser).";
+    e.target.reset(); render();
+  });
+  document.getElementById("visitForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    store.visits.push({
+      property: document.getElementById("v-prop").value,
+      date: document.getElementById("v-date").value,
+      time: document.getElementById("v-time").value,
+      status: "pending"
+    });
+    document.getElementById("visOk").textContent = "Visit requested (saved in this browser).";
+    e.target.reset(); render();
+  });
+  render();
+})();
+</script>
+</body>
+</html>
