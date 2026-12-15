@@ -1,71 +1,85 @@
 <?php
-require_once 'config/config.php';
-$u = require_role('agent', 'owner');
+require_once __DIR__ . '/config/config.php';
+require_role(['owner', 'agent']);
+$u = auth();
 
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') redirect('my_properties.php');
-csrf_verify();
-
-$propertyId = (int)($_POST['property_id'] ?? 0);
-$action = $_POST['action'] ?? '';
-
-/* Ownership check: the property must belong to the logged-in user */
-$stmt = db()->prepare('SELECT id FROM properties WHERE id = ? AND user_id = ?');
-$stmt->execute([$propertyId, $u['id']]);
-if (!$stmt->fetch()) { http_response_code(403); exit('Not allowed.'); }
-
-if ($action === 'upload' && !empty($_FILES['photos'])) {
-    $allowed = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
-    $files = $_FILES['photos'];
-    $saved = 0;
-    foreach ($files['name'] as $i => $name) {
-        if (($files['error'][$i] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) continue;
-        if ($files['size'][$i] > 4 * 1024 * 1024) continue;
-        $mime = (new finfo(FILEINFO_MIME_TYPE))->file($files['tmp_name'][$i]);
-        if (!isset($allowed[$mime])) continue;
-        if (!is_dir(UPLOAD_DIR)) mkdir(UPLOAD_DIR, 0775, true);
-        $filename = bin2hex(random_bytes(12)) . '.' . $allowed[$mime];
-        if (!move_uploaded_file($files['tmp_name'][$i], UPLOAD_DIR . '/' . $filename)) continue;
-
-        /* Generate a thumbnail with GD (max 640px wide) */
-        [$w, $h] = getimagesize(UPLOAD_DIR . '/' . $filename);
-        $scale = min(1, 640 / $w);
-        $tw = (int)max(1, $w * $scale); $th = (int)max(1, $h * $scale);
-        $src = match ($mime) {
-            'image/jpeg' => imagecreatefromjpeg(UPLOAD_DIR . '/' . $filename),
-            'image/png'  => imagecreatefrompng(UPLOAD_DIR . '/' . $filename),
-            default      => imagecreatefromwebp(UPLOAD_DIR . '/' . $filename),
-        };
-        $thumb = imagecreatetruecolor($tw, $th);
-        imagecopyresampled($thumb, $src, 0, 0, 0, 0, $tw, $th, $w, $h);
-        imagejpeg($thumb, UPLOAD_DIR . '/thumb_' . $filename, 82);
-        imagedestroy($thumb); imagedestroy($src);
-
-        $has = db()->prepare('SELECT COUNT(*) FROM photos WHERE property_id = ?');
-        $has->execute([$propertyId]);
-        db()->prepare('INSERT INTO photos (property_id, filename, is_primary) VALUES (?,?,?)')
-           ->execute([$propertyId, $filename, ((int)$has->fetchColumn() === 0 && $saved === 0) ? 1 : 0]);
-        $saved++;
-    }
-    flash_set('success', $saved . ' photo' . ($saved === 1 ? '' : 's') . ' uploaded.');
-} elseif ($action === 'delete') {
-    $photoId = (int)($_POST['photo_id'] ?? 0);
-    $stmt = db()->prepare('SELECT ph.* FROM photos ph JOIN properties p ON p.id = ph.property_id WHERE ph.id = ? AND p.user_id = ?');
-    $stmt->execute([$photoId, $u['id']]);
-    if ($ph = $stmt->fetch()) {
-        foreach ([$ph['filename'], 'thumb_' . $ph['filename']] as $f) {
-            if (is_file(UPLOAD_DIR . '/' . $f)) @unlink(UPLOAD_DIR . '/' . $f);
-        }
-        db()->prepare('DELETE FROM photos WHERE id = ?')->execute([$photoId]);
-        flash_set('success', 'Photo deleted.');
-    }
-} elseif ($action === 'primary') {
-    $photoId = (int)($_POST['photo_id'] ?? 0);
-    $stmt = db()->prepare('SELECT ph.property_id FROM photos ph JOIN properties p ON p.id = ph.property_id WHERE ph.id = ? AND p.user_id = ?');
-    $stmt->execute([$photoId, $u['id']]);
-    if ($stmt->fetch()) {
-        db()->prepare('UPDATE photos SET is_primary = 0 WHERE property_id = ?')->execute([$propertyId]);
-        db()->prepare('UPDATE photos SET is_primary = 1 WHERE id = ?')->execute([$photoId]);
-        flash_set('success', 'Primary photo updated.');
-    }
+if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !csrf_verify()) {
+    flash_set('error', 'Invalid request.');
+    redirect('my_properties.php');
 }
-redirect('property_form.php?id=' . $propertyId);
+
+$action      = val_enum($_POST['action'] ?? '', ['upload', 'delete', 'feature']);
+$propertyId  = val_num($_POST['property_id'] ?? null, 1, PHP_INT_MAX);
+$photoId     = val_num($_POST['photo_id'] ?? null, 1, PHP_INT_MAX);
+
+if ($action === null || $propertyId === null) {
+    flash_set('error', 'Invalid request.');
+    redirect('my_properties.php');
+}
+
+/* ownership check — prevents IDOR on every action */
+$st = db()->prepare('SELECT id, owner_id FROM properties WHERE id = ?');
+$st->execute([$propertyId]);
+$prop = $st->fetch();
+if (!$prop || ((int)$prop['owner_id'] !== (int)$u['id'] && $u['role'] !== 'agent')) {
+    flash_set('error', 'You can only manage photos of your own properties.');
+    redirect('my_properties.php');
+}
+
+$back = 'property_form.php?id=' . $propertyId;
+
+if ($action === 'upload') {
+    if (empty($_FILES['photos']) || !is_array($_FILES['photos']['name'])) {
+        flash_set('error', 'No photos were selected.'); redirect($back);
+    }
+    if (!is_dir(UPLOAD_DIR)) { @mkdir(UPLOAD_DIR, 0775, true); }
+
+    $count = 0;
+    foreach ($_FILES['photos']['name'] as $i => $name) {
+        if ($_FILES['photos']['error'][$i] !== UPLOAD_ERR_OK) continue;
+        $tmp  = $_FILES['photos']['tmp_name'][$i];
+        $size = (int)$_FILES['photos']['size'][$i];
+        if ($size > MAX_IMG_BYTES) continue;
+
+        /* real MIME check — never trust the extension */
+        $mime = (new finfo(FILEINFO_MIME_TYPE))->file($tmp) ?: '';
+        if (!in_array($mime, ALLOWED_IMG_MIME, true)) continue;
+
+        $extMap = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
+        $filename = 'p' . $propertyId . '_' . time() . '_' . bin2hex(random_bytes(4)) . '.' . $extMap[$mime];
+        if (!move_uploaded_file($tmp, UPLOAD_DIR . '/' . $filename)) continue;
+
+        /* first photo becomes featured automatically if none exists */
+        $has = db()->prepare('SELECT COUNT(*) FROM photos WHERE property_id = ? AND is_featured = 1');
+        $has->execute([$propertyId]);
+        $featured = ((int)$has->fetchColumn() === 0 && $count === 0) ? 1 : 0;
+
+        db()->prepare('INSERT INTO photos (property_id, filename, is_featured) VALUES (?,?,?)')
+           ->execute([$propertyId, $filename, $featured]);
+        $count++;
+    }
+    flash_set($count ? 'success' : 'error', $count ? $count . ' photo(s) uploaded.' : 'No valid photos could be uploaded (JPG/PNG/WebP, max 5 MB).');
+    redirect($back);
+}
+
+if ($photoId === null) { flash_set('error', 'Missing photo.'); redirect($back); }
+
+$st = db()->prepare('SELECT id, filename, property_id FROM photos WHERE id = ?');
+$st->execute([$photoId]);
+$photo = $st->fetch();
+if (!$photo || (int)$photo['property_id'] !== $propertyId) {
+    flash_set('error', 'Photo not found.'); redirect($back);
+}
+
+if ($action === 'delete') {
+    $file = UPLOAD_DIR . '/' . basename((string)$photo['filename']);
+    if (is_file($file)) @unlink($file);
+    db()->prepare('DELETE FROM photos WHERE id = ?')->execute([$photoId]);
+    flash_set('success', 'Photo removed.');
+} elseif ($action === 'feature') {
+    db()->prepare('UPDATE photos SET is_featured = 0 WHERE property_id = ?')->execute([$propertyId]);
+    db()->prepare('UPDATE photos SET is_featured = 1 WHERE id = ?')->execute([$photoId]);
+    flash_set('success', 'Featured photo updated.');
+}
+
+redirect($back);

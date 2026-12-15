@@ -1,163 +1,146 @@
 <?php
-require_once 'config/config.php';
-$u = require_role('agent', 'owner');
+require_once __DIR__ . '/config/config.php';
+require_role(['owner', 'agent']);
+$u = auth();
 
-$id = (int)($_GET['id'] ?? 0);
-$editing = false; $p = null; $errors = [];
-
-if ($id) {
-    $stmt = db()->prepare('SELECT * FROM properties WHERE id = ? AND user_id = ?');
-    $stmt->execute([$id, $u['id']]);
-    $p = $stmt->fetch();
-    if (!$p) { http_response_code(403); exit('Property not found or not yours.'); }
-    $editing = true;
+/* ---------- load existing property (ownership enforced) ---------- */
+$id = val_num($_GET['id'] ?? null, 1, PHP_INT_MAX);
+$p = null;
+if ($id !== null) {
+    $st = db()->prepare('SELECT * FROM properties WHERE id = ?');
+    $st->execute([$id]);
+    $p = $st->fetch();
+    if (!$p || ((int)$p['owner_id'] !== (int)$u['id'] && $u['role'] !== 'agent')) {
+        flash_set('error', 'You can only edit your own properties.');
+        redirect('my_properties.php');
+    }
 }
 
-$types = ['house' => 'House', 'plot' => 'Plot', 'apartment' => 'Apartment', 'commercial' => 'Commercial'];
-$purposes = ['sale' => 'For sale', 'rent' => 'For rent'];
-$statuses = ['available' => 'Available', 'sold' => 'Sold', 'rented' => 'Rented'];
+$types   = ['house', 'apartment', 'penthouse', 'villa', 'commercial', 'office', 'plot'];
+$old = fn(string $k) => e((string)($_POST[$k] ?? $p[$k] ?? ''));
 
+/* ---------- handle create / update ---------- */
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    csrf_verify();
-    $data = [
-        'title'       => val_str('title', 160),
-        'description' => val_str('description', 5000),
-        'type'        => val_enum('type', array_keys($types)),
-        'purpose'     => val_enum('purpose', array_keys($purposes)),
-        'city'        => val_str('city', 80),
-        'location'    => val_str('location', 190),
-        'price'       => val_num('price', 0),
-        'size'        => val_num('size', 0),
-        'size_unit'   => val_enum('size_unit', ['marla', 'sqft']),
-        'bedrooms'    => max(0, (int)($_POST['bedrooms'] ?? 0)),
-        'bathrooms'   => max(0, (int)($_POST['bathrooms'] ?? 0)),
-        'status'      => val_enum('status', array_keys($statuses)),
-    ];
-    foreach (['title','description','type','purpose','city','location','price','size','size_unit','status'] as $k) {
-        if ($data[$k] === null || $data[$k] === '') $errors[] = ucfirst(str_replace('_', ' ', $k)) . ' is required.';
-    }
-    if ($data['price'] !== null && $data['price'] > 999999999999) $errors[] = 'Price is too large.';
+    if (!csrf_verify()) { flash_set('error', 'Session expired — please try again.'); redirect('property_form.php'); }
 
-    if (!$errors) {
-        if ($editing) {
-            $set = implode(', ', array_map(fn($k) => "$k = ?", array_keys($data)));
-            $params = array_values($data);
-            $params[] = $id;
-            db()->prepare("UPDATE properties SET $set WHERE id = ?")->execute($params);
-            flash_set('success', 'Property updated.');
-        } else {
-            $cols = implode(',', array_keys($data));
-            $marks = implode(',', array_fill(0, count($data), '?'));
-            db()->prepare("INSERT INTO properties (user_id, $cols) VALUES (?, $marks)")
-               ->execute(array_merge([$u['id']], array_values($data)));
-            $id = (int)db()->lastInsertId();
-            flash_set('success', 'Property created. You can now add photos.');
-        }
+    $title = val_str($_POST['title'] ?? '', 5, 150);
+    $desc  = val_str($_POST['description'] ?? '', 0, 5000) ?? '';
+    $city  = val_str($_POST['city'] ?? '', 2, 60);
+    $loc   = val_str($_POST['location'] ?? '', 2, 120);
+    $type  = val_enum($_POST['type'] ?? '', $types);
+    $purp  = val_enum($_POST['purpose'] ?? '', ['sale', 'rent']);
+    $stat  = val_enum($_POST['status'] ?? '', ['active', 'sold', 'rented', 'pending']);
+    $price = val_num($_POST['price'] ?? null, 1, PHP_INT_MAX);
+    $size  = val_num($_POST['size'] ?? null, 1, PHP_INT_MAX);
+    $beds  = val_num($_POST['beds'] ?? null, 0, 50);
+    $baths = val_num($_POST['baths'] ?? null, 0, 50);
+
+    if (!$title || !$city || !$loc || !$type || !$purp || !$stat || $price === null || $size === null || $beds === null || $baths === null) {
+        flash_set('error', 'Please complete every field with valid values.');
+        redirect($id !== null ? 'property_form.php?id=' . $id : 'property_form.php');
+    }
+
+    if ($id !== null) {
+        db()->prepare('UPDATE properties SET title=?, description=?, type=?, purpose=?, status=?, price=?, city=?, location=?, size=?, beds=?, baths=? WHERE id=?')
+           ->execute([$title, $desc, $type, $purp, $stat, $price, $city, $loc, $size, $beds, $baths, $id]);
+        flash_set('success', 'Property updated.');
         redirect('property_form.php?id=' . $id);
+    } else {
+        db()->prepare('INSERT INTO properties (owner_id, title, description, type, purpose, status, price, city, location, size, beds, baths, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NOW())')
+           ->execute([$u['id'], $title, $desc, $type, $purp, $stat, $price, $city, $loc, $size, $beds, $baths]);
+        $newId = (int)db()->lastInsertId();
+        flash_set('success', 'Property created — now add its photos below.');
+        redirect('property_form.php?id=' . $newId);
     }
 }
 
+/* ---------- photos of this property ---------- */
 $photos = [];
-if ($editing) {
-    $stmt = db()->prepare('SELECT * FROM photos WHERE property_id = ? ORDER BY is_primary DESC, id');
-    $stmt->execute([$id]);
-    $photos = $stmt->fetchAll();
+if ($id !== null) {
+    $ph = db()->prepare('SELECT id, filename, is_featured FROM photos WHERE property_id = ? ORDER BY is_featured DESC, id ASC');
+    $ph->execute([$id]);
+    $photos = $ph->fetchAll();
 }
-$pageTitle = ($editing ? 'Edit property' : 'Add property') . ' — EstateHub';
-$v = fn(string $k) => e($_POST[$k] ?? $p[$k] ?? '');
+
+render_header(($id !== null ? 'Edit Property' : 'Add Property') . ' — Aurum Estates');
 ?>
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title><?= e($pageTitle) ?></title>
-<meta name="robots" content="noindex">
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/css/style.css">
-</head>
-<body class="page app-body">
-<header class="site-header">
-  <div class="container nav-row">
-    <a class="brand" href="index.php"><span class="brand-mark" aria-hidden="true">⌂</span> EstateHub</a>
-    <button class="nav-toggle" aria-expanded="false" aria-controls="mainnav">Menu</button>
-    <nav id="mainnav" class="main-nav" aria-label="Main">
-      <a href="properties.php">Browse</a><a href="dashboard.php">Dashboard</a>
-      <a href="my_properties.php" aria-current="page">My listings</a>
-      <a href="inquiries.php">Inquiries</a><a href="visits.php">Visits</a><a href="report.php">Report</a>
-      <a class="btn btn-sm" href="logout.php">Log out</a>
-    </nav>
-  </div>
-</header>
+<section class="section" style="max-width:860px">
+  <div class="section-head"><div><p class="eyebrow"><?= $id !== null ? 'Update listing' : 'New listing' ?></p>
+    <h2><?= $id !== null ? 'Edit Property' : 'Add a Property' ?></h2></div>
+    <a class="btn btn-outline" href="my_properties.php">My Properties</a></div>
 
-<main class="container section narrow">
-  <h1><?= $editing ? 'Edit property' : 'Add a new property' ?></h1>
-
-  <?php foreach ($errors as $er): ?><p class="flash flash-error"><?= e($er) ?></p><?php endforeach; ?>
-  <?php if ($f = flash_get()): ?><p class="flash flash-<?= e($f['type']) ?>"><?= e($f['msg']) ?></p><?php endif; ?>
-
-  <form class="card form-card" method="post" enctype="multipart/form-data">
+  <form method="post" action="property_form.php<?= $id !== null ? '?id=' . (int)$id : '' ?>" class="search-card" style="grid-template-columns:1fr 1fr">
     <?= csrf_field() ?>
-    <div class="field"><label for="title">Title</label><input id="title" name="title" required maxlength="160" value="<?= $v('title') ?>"></div>
-    <div class="field"><label for="description">Description</label><textarea id="description" name="description" required rows="5" maxlength="5000"><?= $v('description') ?></textarea></div>
-    <div class="form-row">
-      <div class="field"><label for="type">Type</label><select id="type" name="type">
-        <?php foreach ($types as $k => $lbl): ?><option value="<?= $k ?>" <?= $v('type') === $k ? 'selected' : '' ?>><?= $lbl ?></option><?php endforeach; ?></select></div>
-      <div class="field"><label for="purpose">Purpose</label><select id="purpose" name="purpose">
-        <?php foreach ($purposes as $k => $lbl): ?><option value="<?= $k ?>" <?= $v('purpose') === $k ? 'selected' : '' ?>><?= $lbl ?></option><?php endforeach; ?></select></div>
-      <div class="field"><label for="status">Status</label><select id="status" name="status">
-        <?php foreach ($statuses as $k => $lbl): ?><option value="<?= $k ?>" <?= $v('status') === $k ? 'selected' : '' ?>><?= $lbl ?></option><?php endforeach; ?></select></div>
-    </div>
-    <div class="form-row">
-      <div class="field"><label for="city">City</label><input id="city" name="city" required maxlength="80" value="<?= $v('city') ?>"></div>
-      <div class="field"><label for="location">Location / address</label><input id="location" name="location" required maxlength="190" value="<?= $v('location') ?>"></div>
-    </div>
-    <div class="form-row">
-      <div class="field"><label for="price">Price (PKR)</label><input id="price" name="price" type="number" min="0" required value="<?= $v('price') ?>"></div>
-      <div class="field"><label for="size">Size</label><input id="size" name="size" type="number" min="0" step="0.5" required value="<?= $v('size') ?>"></div>
-      <div class="field"><label for="size_unit">Unit</label><select id="size_unit" name="size_unit">
-        <option value="marla" <?= $v('size_unit') === 'marla' ? 'selected' : '' ?>>Marla</option>
-        <option value="sqft" <?= $v('size_unit') === 'sqft' ? 'selected' : '' ?>>Sq ft</option></select></div>
-    </div>
-    <div class="form-row">
-      <div class="field"><label for="bedrooms">Bedrooms</label><input id="bedrooms" name="bedrooms" type="number" min="0" max="20" value="<?= $v('bedrooms') ?>"></div>
-      <div class="field"><label for="bathrooms">Bathrooms</label><input id="bathrooms" name="bathrooms" type="number" min="0" max="20" value="<?= $v('bathrooms') ?>"></div>
-    </div>
-    <button class="btn btn-primary" type="submit"><?= $editing ? 'Save changes' : 'Create property' ?></button>
+    <div class="field" style="grid-column:1/-1"><label for="p-title">Title</label>
+      <input id="p-title" name="title" type="text" required maxlength="150" value="<?= $old('title') ?>" placeholder="e.g. 1 Kanal Modern Villa, DHA Phase 6"></div>
+    <div class="field"><label for="p-type">Type</label>
+      <select id="p-type" name="type" required>
+        <?php foreach ($types as $t): ?><option value="<?= e($t) ?>" <?= (($p['type'] ?? '') === $t) ? 'selected' : '' ?>><?= ucfirst($t) ?></option><?php endforeach; ?>
+      </select></div>
+    <div class="field"><label for="p-purpose">Purpose</label>
+      <select id="p-purpose" name="purpose" required>
+        <option value="sale" <?= (($p['purpose'] ?? '') === 'sale') ? 'selected' : '' ?>>For Sale</option>
+        <option value="rent" <?= (($p['purpose'] ?? '') === 'rent') ? 'selected' : '' ?>>For Rent</option>
+      </select></div>
+    <div class="field"><label for="p-status">Status</label>
+      <select id="p-status" name="status" required>
+        <?php foreach (['active' => 'Active', 'sold' => 'Sold', 'rented' => 'Rented', 'pending' => 'Pending'] as $k => $lbl): ?>
+          <option value="<?= e($k) ?>" <?= (($p['status'] ?? '') === $k) ? 'selected' : '' ?>><?= e($lbl) ?></option>
+        <?php endforeach; ?>
+      </select></div>
+    <div class="field"><label for="p-price">Price (PKR)</label>
+      <input id="p-price" name="price" type="number" min="1" required value="<?= e((string)($p['price'] ?? '')) ?>"></div>
+    <div class="field"><label for="p-city">City</label>
+      <input id="p-city" name="city" type="text" required maxlength="60" value="<?= $old('city') ?>"></div>
+    <div class="field"><label for="p-location">Location / Area</label>
+      <input id="p-location" name="location" type="text" required maxlength="120" value="<?= $old('location') ?>"></div>
+    <div class="field"><label for="p-size">Size (sq ft)</label>
+      <input id="p-size" name="size" type="number" min="1" required value="<?= e((string)($p['size'] ?? '')) ?>"></div>
+    <div class="field"><label for="p-beds">Bedrooms</label>
+      <input id="p-beds" name="beds" type="number" min="0" max="50" required value="<?= e((string)($p['beds'] ?? '')) ?>"></div>
+    <div class="field"><label for="p-baths">Bathrooms</label>
+      <input id="p-baths" name="baths" type="number" min="0" max="50" required value="<?= e((string)($p['baths'] ?? '')) ?>"></div>
+    <div class="field" style="grid-column:1/-1"><label for="p-desc">Description</label>
+      <textarea id="p-desc" name="description" rows="5" maxlength="5000" style="border:1px solid var(--border);border-radius:10px;padding:.7rem .9rem;font:inherit;background:var(--ivory)"><?= $old('description') ?></textarea></div>
+    <button class="btn btn-emerald" type="submit" style="grid-column:1/-1"><?= $id !== null ? 'Save Changes' : 'Create Property' ?></button>
   </form>
 
-  <?php if ($editing): ?>
-  <section class="card form-card">
-    <h2>Photos</h2>
-    <?php if ($photos): ?>
-    <ul class="photo-list">
-      <?php foreach ($photos as $ph): ?>
-      <li>
-        <img src="<?= e(photo_url($ph['filename'])) ?>" alt="Property photo" width="120" height="90">
-        <?php if ($ph['is_primary']): ?><span class="badge badge-available">Primary</span><?php endif; ?>
-        <div class="photo-actions">
-          <?php if (!$ph['is_primary']): ?>
-          <form method="post" action="photo_action.php" class="inline-form"><?= csrf_field() ?>
-            <input type="hidden" name="action" value="primary"><input type="hidden" name="photo_id" value="<?= (int)$ph['id'] ?>"><input type="hidden" name="property_id" value="<?= $id ?>">
-            <button class="btn btn-sm" type="submit">Set primary</button></form>
-          <?php endif; ?>
-          <form method="post" action="photo_action.php" class="inline-form" data-confirm="Delete this photo?"><?= csrf_field() ?>
-            <input type="hidden" name="action" value="delete"><input type="hidden" name="photo_id" value="<?= (int)$ph['id'] ?>"><input type="hidden" name="property_id" value="<?= $id ?>">
-            <button class="btn btn-sm btn-danger" type="submit">Delete</button></form>
-        </div>
-      </li>
-      <?php endforeach; ?>
-    </ul>
-    <?php else: ?><p class="muted">No photos yet — upload the first one below.</p><?php endif; ?>
+  <?php if ($id !== null): ?>
+    <h2 style="font-family:'Playfair Display',serif;color:var(--emerald);margin:2.4rem 0 1rem">Photo Gallery</h2>
 
-    <form method="post" action="photo_action.php" enctype="multipart/form-data" class="upload-form">
-      <?= csrf_field() ?><input type="hidden" name="action" value="upload"><input type="hidden" name="property_id" value="<?= $id ?>">
-      <div class="field"><label for="photos">Add photos (JPG, PNG or WebP, max 4 MB each)</label>
-      <input id="photos" name="photos[]" type="file" accept=".jpg,.jpeg,.png,.webp" multiple required></div>
-      <button class="btn" type="submit">Upload photos</button>
+    <?php if ($photos): ?>
+      <?php foreach ($photos as $phRow): ?>
+        <div class="photo-row">
+          <img src="<?= e(photo_url($phRow['filename'])) ?>" alt="Property photo" width="96" height="72" loading="lazy">
+          <span class="meta"><?= $phRow['is_featured'] ? '★ Featured photo' : e((string)$phRow['filename']) ?></span>
+          <span style="display:flex;gap:.5rem">
+            <?php if (!$phRow['is_featured']): ?>
+              <form method="post" action="photo_action.php"><?= csrf_field() ?>
+                <input type="hidden" name="action" value="feature"><input type="hidden" name="photo_id" value="<?= (int)$phRow['id'] ?>"><input type="hidden" name="property_id" value="<?= (int)$id ?>">
+                <button class="btn btn-outline" type="submit">Set Featured</button></form>
+            <?php endif; ?>
+            <form method="post" action="photo_action.php"><?= csrf_field() ?>
+              <input type="hidden" name="action" value="delete"><input type="hidden" name="photo_id" value="<?= (int)$phRow['id'] ?>"><input type="hidden" name="property_id" value="<?= (int)$id ?>">
+              <button class="btn btn-danger" type="submit">Remove</button></form>
+          </span>
+        </div>
+      <?php endforeach; ?>
+    <?php else: ?>
+      <div class="empty-state"><h3>No photos yet</h3><p>Upload high-resolution photographs below — listings with photos get far more inquiries.</p></div>
+    <?php endif; ?>
+
+    <form method="post" action="photo_action.php" enctype="multipart/form-data" style="margin-top:1.4rem">
+      <?= csrf_field() ?>
+      <input type="hidden" name="action" value="upload">
+      <input type="hidden" name="property_id" value="<?= (int)$id ?>">
+      <div class="field">
+        <label for="photoInput" style="display:block;font:600 .9rem Inter,sans-serif;margin-bottom:.4rem">Add photographs (JPG, PNG or WebP — up to 5 MB each)</label>
+        <input id="photoInput" name="photos[]" type="file" accept="image/jpeg,image/png,image/webp" multiple
+               style="border:1px solid var(--border);border-radius:10px;padding:.6rem .9rem;background:var(--ivory);width:100%">
+      </div>
+      <div id="photoPreview" class="preview-grid" aria-live="polite"></div>
+      <button class="btn btn-gold" type="submit" style="margin-top:1rem">Upload Photos</button>
     </form>
-  </section>
   <?php endif; ?>
-</main>
-<script src="assets/js/app.js" defer></script>
-</body>
-</html>
+</section>
+<?php render_footer(); ?>
